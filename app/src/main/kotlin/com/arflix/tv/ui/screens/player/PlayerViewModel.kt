@@ -1057,6 +1057,7 @@ class PlayerViewModel @Inject constructor(
         currentMediaType = mediaType
         currentMediaId = mediaId
         editionMoveJob?.cancel()
+        runCatching { editionPlayback.preload(mediaType, mediaId) }
         viewModelScope.launch { runCatching { editionPlayback.load(mediaType, mediaId) } }
         currentSeason = seasonNumber
         currentEpisode = episodeNumber

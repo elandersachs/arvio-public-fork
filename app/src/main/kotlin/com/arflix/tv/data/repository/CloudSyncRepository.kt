@@ -402,8 +402,6 @@ class CloudSyncRepository @Inject constructor(
         val externalPlayer: Boolean? = null,
         /** Cut choices on a film's details page (default on). Null from clients without it keeps the local choice. */
         val showCutChoices: Boolean? = null,
-        /** Each film's remembered cut (EditionChoiceStore's JSON). Null from clients without it keeps the local one. */
-        val editionChoicesJson: String? = null,
         val spoilerBlurEnabled: Boolean = false,
         val volumeBoostDb: Int = 0,
         val includeSpecials: Boolean = false,
@@ -483,8 +481,6 @@ class CloudSyncRepository @Inject constructor(
         profileManager.profileBooleanKeyFor(profileId, com.arflix.tv.ui.screens.player.AUTO_SOURCE_FAILOVER_PREF)
     private fun showCutChoicesKeyFor(profileId: String) =
         profileManager.profileBooleanKeyFor(profileId, com.arflix.tv.data.edition.SHOW_CUT_CHOICES_PREF)
-    private fun editionChoicesKeyFor(profileId: String) =
-        profileManager.profileStringKeyFor(profileId, com.arflix.tv.data.edition.EDITION_CHOICES_PREF)
     private fun externalPlayerKeyFor(profileId: String) =
         profileManager.profileBooleanKeyFor(profileId, com.arflix.tv.ui.screens.player.EXTERNAL_PLAYER_PREF)
     private fun volumeBoostDbKeyFor(profileId: String) =
@@ -844,7 +840,6 @@ class CloudSyncRepository @Inject constructor(
                         autoSourceFailover = prefs[autoSourceFailoverKeyFor(profile.id)] ?: true,
                         externalPlayer = prefs[externalPlayerKeyFor(profile.id)] ?: false,
                         showCutChoices = prefs[showCutChoicesKeyFor(profile.id)] ?: true,
-                        editionChoicesJson = prefs[editionChoicesKeyFor(profile.id)],
                         spoilerBlurEnabled = prefs[spoilerBlurKeyFor(profile.id)] ?: false,
                         volumeBoostDb = prefs[volumeBoostDbKeyFor(profile.id)]?.toIntOrNull()?.coerceIn(0, 15) ?: 0,
                         dnsProvider = prefs[dnsProviderKeyFor(profile.id)] ?: globalDnsProvider,
@@ -1868,7 +1863,6 @@ class CloudSyncRepository @Inject constructor(
                         state.autoSourceFailover?.let { prefs[autoSourceFailoverKeyFor(profileId)] = it }
                         state.externalPlayer?.let { prefs[externalPlayerKeyFor(profileId)] = it }
                         state.showCutChoices?.let { prefs[showCutChoicesKeyFor(profileId)] = it }
-                        state.editionChoicesJson?.takeIf { it.isNotBlank() }?.let { prefs[editionChoicesKeyFor(profileId)] = it }
                         prefs[spoilerBlurKeyFor(profileId)] = state.spoilerBlurEnabled
                         prefs[volumeBoostDbKeyFor(profileId)] = state.volumeBoostDb.coerceIn(0, 15).toString()
                         prefs[dnsProviderKeyFor(profileId)] = state.dnsProvider.ifBlank { "system" }

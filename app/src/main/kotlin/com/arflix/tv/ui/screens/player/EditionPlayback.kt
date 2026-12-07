@@ -47,9 +47,19 @@ internal class EditionPlayback(
 
     data class MappedPosition(val positionMs: Long, val rung: Rung)
 
-    /** Reads the profile's switch and this film's memory; called as a title loads. */
-    suspend fun load(mediaType: MediaType, mediaId: Int) {
+    /**
+     * As a title loads: first what this app run already knows (a pick made on the details page a
+     * moment ago, before autoplay can start from the prefetched sources), then the profile's
+     * switch and the stored memory.
+     */
+    fun preload(mediaType: MediaType, mediaId: Int) {
         this.mediaId = mediaId
+        enabled = mediaType == MediaType.MOVIE && mediaId > 0
+        memory = if (enabled) store.cached(mediaId) else null
+    }
+
+    suspend fun load(mediaType: MediaType, mediaId: Int) {
+        if (this.mediaId != mediaId) preload(mediaType, mediaId)
         enabled = mediaType == MediaType.MOVIE && mediaId > 0 && store.isEnabled()
         memory = if (enabled) store.memory(mediaId) else null
     }
