@@ -122,6 +122,8 @@ class ArflixApplication : Application(), Configuration.Provider, ImageLoaderFact
         super.onCreate()
         instance = this
         if (crashProcess) return
+        // Sachs build: per-box defaults before anything reads them (SachsDefaults).
+        com.arflix.tv.sachs.SachsDefaults.applyToDevice(this)
 
         // Initialize global DNS provider and user agent from DataStore before network calls.
         appScope.launch(Dispatchers.IO) {
@@ -146,6 +148,13 @@ class ArflixApplication : Application(), Configuration.Provider, ImageLoaderFact
         // Initialize active profile asynchronously to avoid blocking cold start.
         // Wire realtime push notification when realtime is enabled.
         cloudSyncRepository.onPushCompleted = { realtimeSyncManager.markPush() }
+
+        // Sachs build: each profile's unset settings get our defaults, new profiles included.
+        appScope.launch {
+            profileManager.currentProfileId.collect { profileId ->
+                com.arflix.tv.sachs.SachsDefaults.applyToProfile(this@ArflixApplication, profileManager, profileId)
+            }
+        }
 
         appScope.launch {
             try {

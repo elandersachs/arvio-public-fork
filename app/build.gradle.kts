@@ -73,8 +73,11 @@ android {
         // Fire TV devices can be as low as Android 7.1 (API 25) or lower depending on model/OS.
         minSdk = 23
         targetSdk = 36
-        versionCode = 325
-        versionName = "2.5"
+        // Sachs build (elandersachs/arvio, branch sachs): upstream's version with our build number.
+        // versionCode = upstream's x 100 + ours, so each of our builds installs over the last and
+        // the next upstream release we take (e.g. 330 -> 33001) installs over all of them.
+        versionCode = 32501
+        versionName = "2.5-sachs.1"
         buildConfigField("String", "GITHUB_OWNER", "\"ProdigyV21\"")
         buildConfigField("String", "GITHUB_REPO", "\"ARVIO\"")
         buildConfigField("Boolean", "FEATURE_PLUGINS_ENABLED", "false")
@@ -84,6 +87,13 @@ android {
         buildConfigField("String", "TELEGRAM_API_HASH", "\"${escapeBuildConfigString(localSecretValue("TELEGRAM_API_HASH"))}\"")
         // Public endpoint override for isolated preview testing; never a provider API key.
         buildConfigField("String", "SPORTS_METADATA_URL", "\"${escapeBuildConfigString(localSecretValue("SPORTS_METADATA_URL"))}\"")
+        // Sachs build defaults (app/src/main/kotlin/com/arflix/tv/sachs/SachsDefaults.kt): add-on
+        // links installed on a fresh install, from the build's secrets, never the repository;
+        // empty (upstream's behaviour) when unset. And whether OpenSubtitles v3 stays built in.
+        // Passed as environment variables (CI secrets), not secrets.properties: the secrets plugin
+        // would make a second BuildConfig field of every key in that file.
+        buildConfigField("String", "SACHS_DEFAULT_ADDON_URLS", "\"${escapeBuildConfigString(localSecretValue("SACHS_DEFAULT_ADDON_URLS").replace(Regex("[\\r\\n]+"), ","))}\"")
+        buildConfigField("Boolean", "SACHS_KEEP_OPENSUBTITLES", (localSecretValue("SACHS_KEEP_OPENSUBTITLES").ifBlank { "true" } != "false").toString())
         // Emergency Supabase cost guard. Keep high-volume public metadata and
         // idle realtime polling off Supabase unless explicitly re-enabled.
         buildConfigField("Boolean", "ENABLE_TMDB_EDGE_PROXY", "false")
@@ -153,7 +163,9 @@ android {
         }
         create("sideload") {
             dimension = "distribution"
-            buildConfigField("Boolean", "SELF_UPDATE_ENABLED", "true")
+            // Sachs build: no in-app update. It would fetch the official ARVIO from upstream's
+            // GitHub releases, which either replaces this build or fails on the signature.
+            buildConfigField("Boolean", "SELF_UPDATE_ENABLED", "false")
             buildConfigField("Boolean", "FEATURE_PLUGINS_ENABLED", "true")
             buildConfigField("Boolean", "AUDIO_SYNC_AVAILABLE", "true")
             buildConfigField("Boolean", "YOUTUBE_SEARCH_AVAILABLE", "true")
@@ -203,10 +215,12 @@ android {
             isJniDebuggable = false
             renderscriptOptimLevel = 3
 
-            // Build config fields for release
-            buildConfigField("Boolean", "ENABLE_CRASH_REPORTING", "true")
+            // Sachs build: no crash reports or symbols to upstream's Firebase project; crashes of
+            // this build are ours to read (the box's own log keeps them).
+            buildConfigField("Boolean", "ENABLE_CRASH_REPORTING", "false")
             configure<CrashlyticsExtension> {
-                nativeSymbolUploadEnabled = true
+                nativeSymbolUploadEnabled = false
+                mappingFileUploadEnabled = false
             }
         }
 

@@ -1,0 +1,131 @@
+name: Sachs build
+
+# Our build of ARVIO (elandersachs/arvio): unit tests, then the sideload release APK signed with
+# our own key, kept as an artifact. Runs for the `sachs` branch and pull requests into it.
+# Upstream's own workflows only run for `main`, which we leave as upstream's.
+#
+# Secrets (repository, Settings > Secrets and variables > Actions):
+#   KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD  our signing key. Without them the
+#     APK is signed with a throwaway debug key and named "needs-resign": it must be re-signed with
+#     our key (apksigner) before it goes on a box.
+#   TMDB_API_KEY                                                 TMDB metadata (required for a working app)
+#   TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, MDBLIST_CLIENT_ID       optional: without them those integrations are off
+#   SACHS_DEFAULT_ADDON_URLS                                     add-on links a fresh install starts with (SachsDefaults)
+#   SACHS_KEEP_OPENSUBTITLES                                     "false" drops the built-in OpenSubtitles v3 (default: kept)
+#
+# This repository is public, and so are its run artifacts. An APK with any of these secrets in it
+# (the TMDB key, the AIOStreams link with its encrypted password) is therefore uploaded only
+# encrypted, to the age key below; its private half is kept with our signing key (Server 4,
+# /persist/work/arvio-signing, for sops). Decrypt: age -d -i artifact-age.key -o arvio.apk arvio.apk.age
+on:
+  push:
+    branches: [sachs]
+  pull_request:
+    branches: [sachs]
+  workflow_dispatch:
+
+concurrency:
+  group: sachs-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build signed APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Runtime configuration
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+        run: |
+          # Upstream's public defaults (ARVIO Cloud's public endpoints and anon key), then our own
+          # keys for what we have; a later line wins in a properties file.
+          cp secrets.defaults.properties secrets.properties
+          for name in TMDB_API_KEY TRAKT_CLIENT_ID TRAKT_CLIENT_SECRET MDBLIST_CLIENT_ID; do
+            value="${!name}"
+            if [ -n "$value" ]; then printf '%s=%s\n' "$name" "$value" >> secrets.properties; fi
+          done
+          if [ -z "$TMDB_API_KEY" ]; then echo "::warning::TMDB_API_KEY is not set: the APK will have no film metadata"; fi
+
+      - name: Unit tests
+        run: ./gradlew testSideloadDebugUnitTest --no-daemon
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No signing key secrets: this APK is debug-signed and must be re-signed with our key"
+            echo "SIGNED_WITH=debug" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "SIGNED_WITH=sachs" >> "$GITHUB_ENV"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/sachs-release.keystore"
+          printf '%s\n' \
+            "storeFile=$RUNNER_TEMP/sachs-release.keystore" \
+            "storePassword=$KEYSTORE_PASSWORD" \
+            "keyAlias=$KEY_ALIAS" \
+            "keyPassword=$KEY_PASSWORD" \
+            > keystore.properties
+
+      # validateReleaseCloudSecrets demands upstream's own Telegram and Trakt credentials, which
+      # only the official build has; without them those features are simply off.
+      - name: Build release APK
+        env:
+          SACHS_DEFAULT_ADDON_URLS: ${{ secrets.SACHS_DEFAULT_ADDON_URLS }}
+          SACHS_KEEP_OPENSUBTITLES: ${{ secrets.SACHS_KEEP_OPENSUBTITLES }}
+        run: ./gradlew assembleSideloadRelease -x validateReleaseCloudSecrets --no-daemon
+
+      - name: Check the signature
+        run: |
+          apk=$(find app/build/outputs/apk/sideload/release -name '*.apk' | head -1)
+          apksigner=$(find "$ANDROID_HOME"/build-tools -name apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk" | tee signature.txt
+          # Never upstream's debug key: a release signed with it could not replace itself later.
+          if [ "$SIGNED_WITH" = sachs ] && grep -q "CN=Android Debug" signature.txt; then echo "::error::signed with the debug key"; exit 1; fi
+          sha256sum "$apk"
+
+      - name: Encrypt the APK when it carries secrets
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SACHS_DEFAULT_ADDON_URLS: ${{ secrets.SACHS_DEFAULT_ADDON_URLS }}
+          ARTIFACT_AGE_RECIPIENT: age125wq8pax38fw4reylu89dcz2d3sr5wjr4txg22mw0len5t67camsf98f69
+        run: |
+          mkdir -p out
+          apk=$(find app/build/outputs/apk/sideload/release -name '*.apk' | head -1)
+          name="arvio-$(basename "$apk" .apk)"
+          if [ -n "$TMDB_API_KEY$SACHS_DEFAULT_ADDON_URLS" ]; then
+            sudo apt-get install -y -qq age >/dev/null
+            age -r "$ARTIFACT_AGE_RECIPIENT" -o "out/$name.apk.age" "$apk"
+            sha256sum "$apk" | sed "s|$apk|$name.apk|" > "out/$name.apk.sha256"
+          else
+            cp "$apk" "out/$name.apk"
+          fi
+          ls -l out
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: arvio-sachs-${{ github.run_number }}${{ env.SIGNED_WITH == 'debug' && '-needs-resign' || '' }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30

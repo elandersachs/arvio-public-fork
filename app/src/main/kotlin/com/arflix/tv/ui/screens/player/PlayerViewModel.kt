@@ -17,6 +17,7 @@ import com.arflix.tv.data.model.Addon
 import com.arflix.tv.data.model.AddonType
 import com.arflix.tv.data.model.AnimeStructuringStyle
 import com.arflix.tv.data.model.MediaType
+import com.arflix.tv.data.edition.runtimeMinutes
 import com.arflix.tv.data.model.RecentPlayedSource
 import com.arflix.tv.data.model.findRecentSourceMatch
 import com.arflix.tv.data.model.EpisodeIdentity
@@ -425,6 +426,10 @@ class PlayerViewModel @Inject constructor(
     private var recentSourceLoad: Deferred<RecentPlayedSource?>? = null
     // Autoplay picks the title's recently played source over its own ranking (see the gate).
     private val recentSourceGate = RecentSourceAutoplayGate()
+    // Cut choices for films (EditionPlayback). Built here rather than injected, so the tests'
+    // hand-built view models stay as they are; lazy, so they never touch it.
+    private val editionPlayback by lazy { EditionPlayback(context, profileManager, streamRepository) }
+    private var editionMoveJob: Job? = null
     // The source whose URL the player has loaded. selectStream() names its pick in selectedStream
     // at once, but the old video keeps playing until the new URL is resolved and applied.
     private var preparedStream: StreamSource? = null
@@ -1051,6 +1056,9 @@ class PlayerViewModel @Inject constructor(
         }
         currentMediaType = mediaType
         currentMediaId = mediaId
+        editionMoveJob?.cancel()
+        runCatching { editionPlayback.preload(mediaType, mediaId) }
+        viewModelScope.launch { runCatching { editionPlayback.load(mediaType, mediaId) } }
         currentSeason = seasonNumber
         currentEpisode = episodeNumber
         currentDisplaySeason = displaySeasonNumber
@@ -2549,11 +2557,12 @@ class PlayerViewModel @Inject constructor(
         // This shortcut deliberately skips forced tracks, which are exactly the ones forced mode is
         // after — selectForcedSubtitle does the picking instead.
         if (!forcedActive && !userPickedSubtitle && normalizedPref.isNotBlank() && !isSubtitleDisabledPreference(preference)) {
-            val embeddedPref = subtitles.firstOrNull {
+            // Plain dialogue before SDH; never a commentary track (SubtitleSelectionPolicy).
+            val embeddedPref = SubtitleSelectionPolicy.automaticOrder(subtitles.filter {
                 it.isEmbedded && !it.isBitmap && !it.isForced &&
                     !it.label.contains("forced", ignoreCase = true) &&
                     (normalizeLanguage(it.lang) == normalizedPref || normalizeLanguage(it.label) == normalizedPref)
-            }
+            }).firstOrNull()
             if (embeddedPref != null && _uiState.value.selectedSubtitle?.id != embeddedPref.id) {
                 clearDeferredBilingualPolicyRetry()
                 cancelFindBestMatch("preferred-language embedded track appeared")
@@ -2628,16 +2637,12 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
                 else -> emptyList()
-            }
+            }.filter { SubtitleSelectionPolicy.automaticRank(it) != null } // never a commentary track
             if (candidates.isEmpty()) return null
             val sorted = candidates.sortedWith(
                 compareByDescending<Subtitle> { if (it.isEmbedded) 1 else 0 }
                     // Prefer plain subs over SDH (accessibility) over forced-only tracks
-                    .thenBy { when {
-                        it.isForced -> 2
-                        it.label.contains("SDH", ignoreCase = true) || it.label.contains("CC", ignoreCase = true) -> 1
-                        else -> 0
-                    }}
+                    .thenBy { SubtitleSelectionPolicy.automaticRank(it) ?: Int.MAX_VALUE }
                     .thenByDescending { matchScore(it) }
                     .thenBy { it.groupIndex ?: Int.MAX_VALUE }
                     .thenBy { it.trackIndex ?: Int.MAX_VALUE }
@@ -3215,8 +3220,13 @@ class PlayerViewModel @Inject constructor(
 
     private fun autoplaySelectBest(streams: List<StreamSource>, preferredLanguage: String) {
         if (!canStartAutoplay()) return
-        val healthyStreams = sortStreamsByQualityAndSize(
-            eligiblePlayerAutoplayStreams(streams, autoPlayMinimumQuality, autoPlayLimits), preferredLanguage
+        // Cut choices: when a version was picked for this film, only its copies compete.
+        val healthyStreams = editionPlayback.narrow(
+            sortStreamsByQualityAndSize(
+                eligiblePlayerAutoplayStreams(streams, autoPlayMinimumQuality, autoPlayLimits), preferredLanguage
+            ),
+            streams,
+            ::movieRuntimeMinutes
         )
         if (healthyStreams.isEmpty()) return
         // Every autoplay entry point lands here. The source this title was last really watched
@@ -3257,8 +3267,85 @@ class PlayerViewModel @Inject constructor(
                 "usedRecent=${recentCandidate != null} " +
                 "usedPreferred=${hasExplicitPreferred && (selected === preferredFromBingeGroup || selected === preferredNavigationCandidate)}"
         )
-        selectStream(selected)
+        startAutoplayStream(selected, streams)
     }
+
+    /**
+     * Starts autoplay's pick. A resume into another version than the one the saved position
+     * belongs to (another cut picked on the details page) first finds the same scene in it.
+     */
+    private fun startAutoplayStream(selected: StreamSource, streams: List<StreamSource>) {
+        val savedPosition = _uiState.value.savedPosition
+        val move = if (savedPosition > 0L) editionPlayback.resumeMove(selected, streams, ::movieRuntimeMinutes) else null
+        if (move == null) {
+            selectStream(selected)
+            return
+        }
+        editionMoveJob?.cancel()
+        editionMoveJob = viewModelScope.launch {
+            val mapped = editionPlayback.mapPosition(
+                currentImdbId, move.fromStream, selected, move.from, move.to, savedPosition,
+                fromDurationMs = null, currentSubtitles = emptyList(), selectedSubtitle = null
+            )
+            noteEditionMove(move, savedPosition, mapped)
+            selectStream(selected, mapped.positionMs)
+        }
+    }
+
+    /**
+     * A source picked in the Sources panel while watching. Another version of the film starts
+     * at the same scene, not the same time (each cut has its own timeline); the old one plays
+     * on meanwhile. Anything else is a plain switch.
+     */
+    fun selectStreamKeepingScene(stream: StreamSource, resumePositionMs: Long?, durationMs: Long?) {
+        val playing = _uiState.value.selectedStream
+        val move = if (resumePositionMs != null && playing != null) {
+            editionPlayback.switchMove(playing, stream, _uiState.value.streams, ::movieRuntimeMinutes)
+        } else null
+        if (move == null || resumePositionMs == null) {
+            selectStream(stream, resumePositionMs)
+            return
+        }
+        editionMoveJob?.cancel()
+        editionMoveJob = viewModelScope.launch {
+            editionPlayback.pick(move.to)
+            val state = _uiState.value
+            val mapped = editionPlayback.mapPosition(
+                currentImdbId, playing!!, stream, move.from, move.to, resumePositionMs,
+                fromDurationMs = durationMs, currentSubtitles = state.subtitles, selectedSubtitle = state.selectedSubtitle
+            )
+            noteEditionMove(move, resumePositionMs, mapped)
+            selectStream(stream, mapped.positionMs)
+        }
+    }
+
+    /** The film's versions among [streams] for the Sources panel; empty when there is no choice. */
+    fun sourceEditions(streams: List<StreamSource>): com.arflix.tv.data.edition.StreamEditions =
+        editionPlayback.editionsOf(streams, movieRuntimeMinutes())
+
+    /** The copy of a version picked in the Sources panel: autoplay's ranking among its copies. */
+    fun bestStreamOf(copies: List<StreamSource>): StreamSource? {
+        val eligible = eligiblePlayerAutoplayStreams(copies, autoPlayMinimumQuality, autoPlayLimits).ifEmpty { copies }
+        return pickAutoplayTopStream(eligible, _uiState.value.preferredAudioLanguage.ifBlank { "en" })
+    }
+
+    private fun noteEditionMove(move: EditionPlayback.Move, fromMs: Long, mapped: EditionPlayback.MappedPosition) {
+        playbackDiag(
+            "editionMove from=${move.from.key}/${move.from.runtimeMinutes} to=${move.to.key}/${move.to.runtimeMinutes} " +
+                "rung=${mapped.rung} positionMs=$fromMs mappedMs=${mapped.positionMs}"
+        )
+        val label = com.arflix.tv.ui.components.editionLabelText(context, move.to)
+        showMatchToast(
+            PlayerMessage.Res(
+                if (mapped.rung == EditionPlayback.Rung.SUBTITLES) R.string.player_edition_same_scene else R.string.player_edition_approximate,
+                listOf(label)
+            )
+        )
+    }
+
+    private fun movieRuntimeMinutes(): Int? =
+        if (currentMediaType != MediaType.MOVIE) null
+        else mediaRepository.getCachedItem(currentMediaType, currentMediaId)?.runtimeMinutes()
 
     private fun hasRequestedPreferredStream(streams: List<StreamSource>): Boolean {
         if (streams.isEmpty()) return false
@@ -4922,9 +5009,11 @@ class PlayerViewModel @Inject constructor(
 
             // Prefer any embedded (muxed) track as the sync reference (English first, else any).
             // SDH/CC is fine for *timing*; only forced/bitmap are unsuitable.
+            // A commentary track's lines are not the film's dialogue, so not a reference either.
             val embeddedRefs = subs.filter {
                 it.isEmbedded && !it.isBitmap && !it.isForced &&
-                    !it.label.contains("forced", ignoreCase = true)
+                    !it.label.contains("forced", ignoreCase = true) &&
+                    !SubtitleSelectionPolicy.isCommentary(it)
             }
             val builtInReference = embeddedRefs.firstOrNull { normalizeLanguage(it.lang) == "en" }
                 ?: embeddedRefs.firstOrNull()
@@ -8436,6 +8525,9 @@ class PlayerViewModel @Inject constructor(
         val record = recordOf(listed)
         _uiState.value = _uiState.value.copy(recentSource = record)
         recentPlayedSourceRepository.save(profileManager.getProfileIdSync(), record)
+        // Cut choices: the version this was is what Continue Watching resumes in.
+        val playedStreams = state.streams
+        viewModelScope.launch { runCatching { editionPlayback.recordWatched(listed, playedStreams, movieRuntimeMinutes()) } }
     }
 
     private var progressDiscardedForIdle = false
