@@ -1,6 +1,17 @@
 package com.arflix.tv.data.edition
 
+import com.arflix.tv.data.model.MediaItem
 import com.arflix.tv.data.model.StreamSource
+
+private val hoursPart = Regex("""(\d+)\s*h""")
+private val minutesPart = Regex("""(\d+)\s*m""")
+
+/** The film's runtime in minutes, from TMDB's runtime as MediaItem shows it ("2h 58m", "178m"). */
+fun MediaItem.runtimeMinutes(): Int? {
+    val hours = hoursPart.find(duration)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val minutes = minutesPart.find(duration)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    return (hours * 60 + minutes).takeIf { it > 0 }
+}
 
 /** What a source says about its version: its file name and the addon's description. */
 fun StreamSource.editionTags(): EditionTags =

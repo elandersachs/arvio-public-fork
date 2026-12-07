@@ -17,6 +17,7 @@ import com.arflix.tv.data.model.Addon
 import com.arflix.tv.data.model.AddonType
 import com.arflix.tv.data.model.AnimeStructuringStyle
 import com.arflix.tv.data.model.MediaType
+import com.arflix.tv.data.edition.runtimeMinutes
 import com.arflix.tv.data.model.RecentPlayedSource
 import com.arflix.tv.data.model.findRecentSourceMatch
 import com.arflix.tv.data.model.EpisodeIdentity
@@ -3343,7 +3344,7 @@ class PlayerViewModel @Inject constructor(
 
     private fun movieRuntimeMinutes(): Int? =
         if (currentMediaType != MediaType.MOVIE) null
-        else mediaRepository.getCachedItem(currentMediaType, currentMediaId)?.runtime?.takeIf { it > 0 }
+        else mediaRepository.getCachedItem(currentMediaType, currentMediaId)?.runtimeMinutes()
 
     private fun hasRequestedPreferredStream(streams: List<StreamSource>): Boolean {
         if (streams.isEmpty()) return false

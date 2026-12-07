@@ -93,6 +93,7 @@ import com.arflix.tv.domain.model.LocalScraperResult
 import com.arflix.tv.data.edition.EditionChoice
 import com.arflix.tv.data.edition.EditionChoiceStore
 import com.arflix.tv.data.edition.StreamEditions
+import com.arflix.tv.data.edition.runtimeMinutes
 import javax.inject.Inject
 
 data class DetailsUiState(
@@ -2255,7 +2256,7 @@ class DetailsViewModel @Inject constructor(
         val state = _uiState.value
         if (!state.showCutChoices || currentMediaId != mediaId || currentMediaType != MediaType.MOVIE) return
         val editions = withContext(Dispatchers.Default) {
-            StreamEditions.of(streams, state.item?.runtime?.takeIf { it > 0 })
+            StreamEditions.of(streams, state.item?.runtimeMinutes())
         }
         if (!editions.hasChoice) {
             if (state.editions.hasChoice) _uiState.value = _uiState.value.copy(editions = StreamEditions.EMPTY, selectedEditionIndex = -1)

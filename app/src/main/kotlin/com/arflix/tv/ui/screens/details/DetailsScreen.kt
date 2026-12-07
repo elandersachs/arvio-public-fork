@@ -218,6 +218,7 @@ import com.arflix.tv.ui.focus.moveUpSection
 import com.arflix.tv.ui.focus.rememberArvioDpadRepeatGate
 import com.arflix.tv.ui.skin.ArvioFocusableSurface
 import com.arflix.tv.data.edition.StreamEditions
+import com.arflix.tv.data.edition.runtimeMinutes
 import com.arflix.tv.ui.components.EditionChipRow
 import com.arflix.tv.ui.skin.ArvioSkin
 import com.arflix.tv.ui.skin.rememberArvioCardShape
@@ -1192,9 +1193,9 @@ fun DetailsScreen(
             else withTelegram + YOUTUBE_SEARCH_ROW.copy(source = youTubeRowLabel)
         }
         // The opened source list's own versions (the chips' come from the prefetch).
-        val detailsSourceEditions = remember(uiState.streams, uiState.showCutChoices, uiState.item?.runtime) {
+        val detailsSourceEditions = remember(uiState.streams, uiState.showCutChoices, uiState.item?.duration) {
             if (uiState.showCutChoices && mediaType == MediaType.MOVIE) {
-                StreamEditions.of(uiState.streams, uiState.item?.runtime?.takeIf { it > 0 })
+                StreamEditions.of(uiState.streams, uiState.item?.runtimeMinutes())
             } else StreamEditions.EMPTY
         }
         StreamSelector(
