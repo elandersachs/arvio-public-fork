@@ -120,6 +120,8 @@ import com.arflix.tv.data.repository.isAddonNoticeRow
 import com.arflix.tv.data.model.RecentPlayedSource
 import com.arflix.tv.data.model.findRecentSourceMatch
 import com.arflix.tv.data.model.isDirectStreamUrl
+import com.arflix.tv.data.edition.EditionVersion
+import com.arflix.tv.data.edition.StreamEditions
 import com.arflix.tv.data.model.StreamSource
 import com.arflix.tv.ui.focus.arvioDpadFocusGroup
 import com.arflix.tv.ui.theme.ArflixTypography
@@ -300,6 +302,11 @@ fun StreamSelector(
     preferredAudioLanguage: String? = null,
     // The film or show title; its words never count as a source language ("The Italian Job").
     mediaTitle: String = title,
+    // Cut choices: the film's versions, offered as extra tabs after the addons and named on each
+    // source. Empty (the default) when there is no choice or the profile switched it off.
+    editions: StreamEditions = StreamEditions.EMPTY,
+    // Set by the player: OK on a version tab plays that version, at the same scene.
+    onPickEdition: ((EditionVersion) -> Unit)? = null,
     onFocusedStream: (StreamSource) -> Unit = {},
     onSelect: (StreamSource) -> Unit = {},
     onClose: () -> Unit = {}
@@ -455,13 +462,20 @@ fun StreamSelector(
         buildSourceAddonTabs(streams, addonOrderedIds)
     }
 
-    // Tab labels: "All sources" + addon labels
-    val allSourcesLabel = stringResource(R.string.stream_tab_all_sources)
-    val tabLabels = remember(addonTabs, allSourcesLabel) {
-        listOf(allSourcesLabel) + addonTabs.map { it.label }
+    // Versions of the film ("Extended 3h 48m"), as tabs after the addon tabs.
+    val editionVersions = if (editions.hasChoice) editions.versions else emptyList()
+    val editionNames = editionVersions.map { editionLabel(it) }
+    val editionTabLabels = editionVersions.mapIndexed { index, version ->
+        listOfNotNull(editionNames[index], version.runtimeMinutes?.let { editionRuntime(it) }).joinToString(" ")
     }
-    val tabKeys = remember(addonTabs) {
-        sourceAddonTabKeys(addonTabs)
+
+    // Tab labels: "All sources" + addon labels + versions
+    val allSourcesLabel = stringResource(R.string.stream_tab_all_sources)
+    val tabLabels = remember(addonTabs, allSourcesLabel, editionTabLabels) {
+        listOf(allSourcesLabel) + addonTabs.map { it.label } + editionTabLabels
+    }
+    val tabKeys = remember(addonTabs, editionVersions) {
+        sourceAddonTabKeys(addonTabs) + editionVersions.map { "source_edition:${it.key}" }
     }
 
     // The source this title was last really watched from leads the list whatever the sort
@@ -474,8 +488,14 @@ fun StreamSelector(
     val sourceCount = remember(streams) { streams.count { !isAddonNoticeRow(it) } }
     val unknownSourceLabel = stringResource(R.string.stream_unknown_source)
     val badgeLanguage = preferredAudioLanguage ?: configuration.locales[0]?.language
-    val presentations = remember(streams, unknownSourceLabel, badgeLanguage, mediaTitle) {
-        streams.map { presentSource(it, unknownSourceLabel, badgeLanguage, mediaTitle) }
+    val presentations = remember(streams, unknownSourceLabel, badgeLanguage, mediaTitle, editions, editionTabLabels) {
+        streams.map { stream ->
+            val presentation = presentSource(stream, unknownSourceLabel, badgeLanguage, mediaTitle)
+            // The source's version replaces the guess from its name.
+            val versionIndex = editions.versionOf(stream)?.let(editionVersions::indexOf) ?: -1
+            if (versionIndex < 0) presentation
+            else presentation.copy(editionLabel = editionTabLabels[versionIndex], versionBadge = editionNames[versionIndex])
+        }
     }
 
     // Source ordering follows user addon order first. Within each addon, show the
@@ -529,11 +549,17 @@ fun StreamSelector(
         orderedPresentations,
         selectedTabIndex,
         selectedFilterIndex,
-        addonTabs
+        addonTabs,
+        editionVersions
     ) {
         val selectedFilter = sourceFilters.getOrNull(selectedFilterIndex)?.label ?: "All"
         val addonFiltered = if (selectedTabIndex == 0) {
             orderedPresentations
+        } else if (selectedTabIndex > addonTabs.size) {
+            // A version tab: its copies, in the list's order.
+            val copies = editionVersions.getOrNull(selectedTabIndex - 1 - addonTabs.size)
+                ?.let(editions::streamsOf).orEmpty()
+            orderedPresentations.filter { presentation -> copies.any { it === presentation.stream } }
         } else {
             val selectedAddonId = addonTabs.getOrNull(selectedTabIndex - 1)?.id ?: ""
             orderedPresentations.filter {
@@ -744,7 +770,10 @@ fun StreamSelector(
                                 true
                             }
                             Key.Enter, Key.DirectionCenter -> {
-                                if (focusZone == "addons") {
+                                val pickedEdition = editionVersions.getOrNull(focusedTabIndex - 1 - addonTabs.size)
+                                if (focusZone == "addons" && onPickEdition != null && pickedEdition != null) {
+                                    onPickEdition(pickedEdition)
+                                } else if (focusZone == "addons") {
                                     // Tab already selected on focus, just move to streams
                                     focusZone = "streams"
                                     resetStreamFocus()
@@ -1288,6 +1317,8 @@ private data class SourcePresentation(
     val bitrateLabel: String? = null,
     val editionLabel: String? = null,
     val upstreamLabel: String? = null,
+    // The film's version this source is a copy of ("Extended"), when the film has several.
+    val versionBadge: String? = null,
 )
 
 @androidx.compose.runtime.Immutable
@@ -1730,6 +1761,7 @@ private fun StreamSource.multiSourceCountLabel(): String? = when {
 }
 
 private fun sourceBadges(presentation: SourcePresentation): List<SourceBadge> = buildList {
+    presentation.versionBadge?.let { add(SourceBadge(it)) }
     val blob = buildString {
         append(presentation.rawTitle)
         append(' ')

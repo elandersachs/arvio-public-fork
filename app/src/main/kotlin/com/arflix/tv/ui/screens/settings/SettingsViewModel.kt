@@ -233,6 +233,8 @@ data class SettingsUiState(
     val seekThumbnailsEnabled: Boolean = true,
     val autoSourceFailover: Boolean = true,
     val externalPlayer: Boolean = false,
+    /** Cut choices on a film's details page (default on). */
+    val showCutChoices: Boolean = true,
     val autoPlaySingleSource: Boolean = true,
     val autoPlayMinQuality: String = "Any",
     val autoPlayMaxQuality: String = "Unlimited",
@@ -602,6 +604,7 @@ class SettingsViewModel @Inject constructor(
     private fun seekThumbnailsKey() = profileManager.profileBooleanKey(SEEK_THUMBNAILS_PREF)
     private fun secondaryAudioLanguageKey() = profileManager.profileStringKey(SECONDARY_AUDIO_LANGUAGE_PREF)
     private fun autoSourceFailoverKey() = profileManager.profileBooleanKey(AUTO_SOURCE_FAILOVER_PREF)
+    private fun showCutChoicesKey() = profileManager.profileBooleanKey(com.arflix.tv.data.edition.SHOW_CUT_CHOICES_PREF)
     private fun externalPlayerKey() = profileManager.profileBooleanKey(com.arflix.tv.ui.screens.player.EXTERNAL_PLAYER_PREF)
     private fun autoPlayNextKeyFor(profileId: String) = profileManager.profileBooleanKeyFor(profileId, "auto_play_next")
     private fun autoPlaySingleSourceKey() = profileManager.profileBooleanKey("auto_play_single_source")
@@ -915,6 +918,7 @@ class SettingsViewModel @Inject constructor(
             val seekThumbnailsEnabled = prefs[seekThumbnailsKey()] ?: true
             val secondaryAudio = prefs[secondaryAudioLanguageKey()]?.trim()?.takeIf { it.isNotBlank() } ?: "Off"
             val autoSourceFailover = prefs[autoSourceFailoverKey()] ?: true
+            val showCutChoices = prefs[showCutChoicesKey()] ?: true
             val externalPlayer = prefs[externalPlayerKey()] ?: false
             var autoPlaySingleSource = prefs[autoPlaySingleSourceKey()] ?: true
             // Ensure defaults are persisted on first launch so they're never ambiguous
@@ -1053,6 +1057,7 @@ class SettingsViewModel @Inject constructor(
                 seekThumbnailsEnabled = seekThumbnailsEnabled,
                 secondaryAudioLanguage = secondaryAudio,
                 autoSourceFailover = autoSourceFailover,
+                showCutChoices = showCutChoices,
                 externalPlayer = externalPlayer,
                 autoPlaySingleSource = autoPlaySingleSource,
                 autoPlayMinQuality = autoPlayMinQuality,
@@ -1978,6 +1983,12 @@ class SettingsViewModel @Inject constructor(
             syncLocalStateToCloud(silent = true)
             authRepository.saveAutoPlayNextToProfile(enabled)
         }
+    }
+
+    fun setShowCutChoices(enabled: Boolean) {
+        if (!canManage("playback")) return
+        preferenceWriter.save(showCutChoicesKey(), enabled, { it.showCutChoices },
+            { state, value -> state.copy(showCutChoices = value) })
     }
 
     fun setAutoSourceFailover(enabled: Boolean) {

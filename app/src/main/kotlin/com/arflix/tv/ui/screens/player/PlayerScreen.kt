@@ -3528,7 +3528,8 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
         pendingStartupFailureRecorded = false
         rebufferRecoverAttempted = false
         longRebufferCount = 0
-        viewModel.selectStream(stream, resumePosition)
+        // Another cut of the film resumes at the same scene, not the same time.
+        viewModel.selectStreamKeepingScene(stream, resumePosition, exoPlayer.duration.takeIf { it > 0L })
         return true
     }
 
@@ -5635,6 +5636,8 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
                 )
             }
 
+            // The film's versions, offered at the top of the Sources panel (cut choices).
+            val sourceEditions = remember(uiState.streams) { viewModel.sourceEditions(uiState.streams) }
             StreamSelector(
                 isVisible = showSourceMenu,
                 streams = uiState.streams + uiState.addonNotices.mapIndexed(::addonNoticeRow),
@@ -5651,6 +5654,19 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
                 },
                 preferredAudioLanguage = uiState.sourceBadgeLanguage,
                 mediaTitle = uiState.title,
+                editions = sourceEditions,
+                // OK on a version: its best copy (autoplay's ranking), at the same scene.
+                onPickEdition = { version ->
+                    val best = viewModel.bestStreamOf(sourceEditions.streamsOf(version))
+                    if (best != null && selectSourceManually(best)) {
+                        showSourceMenu = false
+                        showControls = true
+                        coroutineScope.launch {
+                            delay(150)
+                            runCatching { sourceButtonFocusRequester.requestFocus() }
+                        }
+                    }
+                },
                 onFocusedStream = { stream ->
                     if (!isAddonNoticeRow(stream)) viewModel.prewarmStreamsAround(stream, uiState.streams)
                 },

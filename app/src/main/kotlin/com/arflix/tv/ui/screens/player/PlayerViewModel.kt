@@ -425,6 +425,10 @@ class PlayerViewModel @Inject constructor(
     private var recentSourceLoad: Deferred<RecentPlayedSource?>? = null
     // Autoplay picks the title's recently played source over its own ranking (see the gate).
     private val recentSourceGate = RecentSourceAutoplayGate()
+    // Cut choices for films (EditionPlayback). Built here rather than injected, so the tests'
+    // hand-built view models stay as they are; lazy, so they never touch it.
+    private val editionPlayback by lazy { EditionPlayback(context, profileManager, streamRepository) }
+    private var editionMoveJob: Job? = null
     // The source whose URL the player has loaded. selectStream() names its pick in selectedStream
     // at once, but the old video keeps playing until the new URL is resolved and applied.
     private var preparedStream: StreamSource? = null
@@ -1051,6 +1055,8 @@ class PlayerViewModel @Inject constructor(
         }
         currentMediaType = mediaType
         currentMediaId = mediaId
+        editionMoveJob?.cancel()
+        viewModelScope.launch { runCatching { editionPlayback.load(mediaType, mediaId) } }
         currentSeason = seasonNumber
         currentEpisode = episodeNumber
         currentDisplaySeason = displaySeasonNumber
@@ -3215,8 +3221,13 @@ class PlayerViewModel @Inject constructor(
 
     private fun autoplaySelectBest(streams: List<StreamSource>, preferredLanguage: String) {
         if (!canStartAutoplay()) return
-        val healthyStreams = sortStreamsByQualityAndSize(
-            eligiblePlayerAutoplayStreams(streams, autoPlayMinimumQuality, autoPlayLimits), preferredLanguage
+        // Cut choices: when a version was picked for this film, only its copies compete.
+        val healthyStreams = editionPlayback.narrow(
+            sortStreamsByQualityAndSize(
+                eligiblePlayerAutoplayStreams(streams, autoPlayMinimumQuality, autoPlayLimits), preferredLanguage
+            ),
+            streams,
+            ::movieRuntimeMinutes
         )
         if (healthyStreams.isEmpty()) return
         // Every autoplay entry point lands here. The source this title was last really watched
@@ -3257,8 +3268,85 @@ class PlayerViewModel @Inject constructor(
                 "usedRecent=${recentCandidate != null} " +
                 "usedPreferred=${hasExplicitPreferred && (selected === preferredFromBingeGroup || selected === preferredNavigationCandidate)}"
         )
-        selectStream(selected)
+        startAutoplayStream(selected, streams)
     }
+
+    /**
+     * Starts autoplay's pick. A resume into another version than the one the saved position
+     * belongs to (another cut picked on the details page) first finds the same scene in it.
+     */
+    private fun startAutoplayStream(selected: StreamSource, streams: List<StreamSource>) {
+        val savedPosition = _uiState.value.savedPosition
+        val move = if (savedPosition > 0L) editionPlayback.resumeMove(selected, streams, ::movieRuntimeMinutes) else null
+        if (move == null) {
+            selectStream(selected)
+            return
+        }
+        editionMoveJob?.cancel()
+        editionMoveJob = viewModelScope.launch {
+            val mapped = editionPlayback.mapPosition(
+                currentImdbId, move.fromStream, selected, move.from, move.to, savedPosition,
+                fromDurationMs = null, currentSubtitles = emptyList(), selectedSubtitle = null
+            )
+            noteEditionMove(move, savedPosition, mapped)
+            selectStream(selected, mapped.positionMs)
+        }
+    }
+
+    /**
+     * A source picked in the Sources panel while watching. Another version of the film starts
+     * at the same scene, not the same time (each cut has its own timeline); the old one plays
+     * on meanwhile. Anything else is a plain switch.
+     */
+    fun selectStreamKeepingScene(stream: StreamSource, resumePositionMs: Long?, durationMs: Long?) {
+        val playing = _uiState.value.selectedStream
+        val move = if (resumePositionMs != null && playing != null) {
+            editionPlayback.switchMove(playing, stream, _uiState.value.streams, ::movieRuntimeMinutes)
+        } else null
+        if (move == null || resumePositionMs == null) {
+            selectStream(stream, resumePositionMs)
+            return
+        }
+        editionMoveJob?.cancel()
+        editionMoveJob = viewModelScope.launch {
+            editionPlayback.pick(move.to)
+            val state = _uiState.value
+            val mapped = editionPlayback.mapPosition(
+                currentImdbId, playing!!, stream, move.from, move.to, resumePositionMs,
+                fromDurationMs = durationMs, currentSubtitles = state.subtitles, selectedSubtitle = state.selectedSubtitle
+            )
+            noteEditionMove(move, resumePositionMs, mapped)
+            selectStream(stream, mapped.positionMs)
+        }
+    }
+
+    /** The film's versions among [streams] for the Sources panel; empty when there is no choice. */
+    fun sourceEditions(streams: List<StreamSource>): com.arflix.tv.data.edition.StreamEditions =
+        editionPlayback.editionsOf(streams, movieRuntimeMinutes())
+
+    /** The copy of a version picked in the Sources panel: autoplay's ranking among its copies. */
+    fun bestStreamOf(copies: List<StreamSource>): StreamSource? {
+        val eligible = eligiblePlayerAutoplayStreams(copies, autoPlayMinimumQuality, autoPlayLimits).ifEmpty { copies }
+        return pickAutoplayTopStream(eligible, _uiState.value.preferredAudioLanguage.ifBlank { "en" })
+    }
+
+    private fun noteEditionMove(move: EditionPlayback.Move, fromMs: Long, mapped: EditionPlayback.MappedPosition) {
+        playbackDiag(
+            "editionMove from=${move.from.key}/${move.from.runtimeMinutes} to=${move.to.key}/${move.to.runtimeMinutes} " +
+                "rung=${mapped.rung} positionMs=$fromMs mappedMs=${mapped.positionMs}"
+        )
+        val label = com.arflix.tv.ui.components.editionLabelText(context, move.to)
+        showMatchToast(
+            PlayerMessage.Res(
+                if (mapped.rung == EditionPlayback.Rung.SUBTITLES) R.string.player_edition_same_scene else R.string.player_edition_approximate,
+                listOf(label)
+            )
+        )
+    }
+
+    private fun movieRuntimeMinutes(): Int? =
+        if (currentMediaType != MediaType.MOVIE) null
+        else mediaRepository.getCachedItem(currentMediaType, currentMediaId)?.runtime?.takeIf { it > 0 }
 
     private fun hasRequestedPreferredStream(streams: List<StreamSource>): Boolean {
         if (streams.isEmpty()) return false
@@ -8436,6 +8524,9 @@ class PlayerViewModel @Inject constructor(
         val record = recordOf(listed)
         _uiState.value = _uiState.value.copy(recentSource = record)
         recentPlayedSourceRepository.save(profileManager.getProfileIdSync(), record)
+        // Cut choices: the version this was is what Continue Watching resumes in.
+        val playedStreams = state.streams
+        viewModelScope.launch { runCatching { editionPlayback.recordWatched(listed, playedStreams, movieRuntimeMinutes()) } }
     }
 
     private var progressDiscardedForIdle = false

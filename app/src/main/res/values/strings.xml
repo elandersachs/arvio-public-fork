@@ -2271,4 +2271,31 @@
     <string name="iptv_source_unreachable_many">These sources could not be reached: %1$s. Their channels are missing until they answer again.</string>
     <string name="settings_label_backup_urls">Backup URLs (optional, one per line)</string>
     <string name="live_diag_switching_server">Switching to backup server</string>
+    <!-- Cut choices: a film's versions (Theatrical, Extended, ...) on its details page and in the source list -->
+    <string name="edition_theatrical">Theatrical</string>
+    <string name="edition_extended">Extended</string>
+    <string name="edition_directors_cut">Director\'s Cut</string>
+    <string name="edition_final_cut">Final Cut</string>
+    <string name="edition_ultimate">Ultimate</string>
+    <string name="edition_special_edition">Special Edition</string>
+    <string name="edition_unrated">Unrated</string>
+    <string name="edition_redux">Redux</string>
+    <string name="edition_international">International</string>
+    <string name="edition_alternate">Alternate</string>
+    <string name="edition_roadshow">Roadshow</string>
+    <string name="edition_donner_cut">Donner Cut</string>
+    <string name="edition_other">Other cut</string>
+    <string name="edition_imax">IMAX</string>
+    <string name="edition_black_and_chrome">Black &amp; Chrome</string>
+    <string name="edition_noir">Noir</string>
+    <string name="edition_open_matte">Open Matte</string>
+    <string name="edition_despecialized">Despecialized</string>
+    <!-- A cut with a look: "Extended IMAX" -->
+    <string name="edition_cut_with_look">%1$s %2$s</string>
+    <string name="edition_runtime_hours">%1$dh %2$02dm</string>
+    <string name="edition_runtime_minutes">%1$dm</string>
+    <string name="show_cut_choices">Show cut choices</string>
+    <string name="show_cut_choices_desc">When a film comes in several cuts (Theatrical, Extended, Director\'s Cut, IMAX…), choose one under Play. Your choice is remembered for each film.</string>
+    <string name="player_edition_same_scene">%1$s: same scene</string>
+    <string name="player_edition_approximate">%1$s: approximate position</string>
 </resources>

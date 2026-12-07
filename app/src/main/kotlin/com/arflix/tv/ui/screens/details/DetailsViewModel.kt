@@ -76,6 +76,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,6 +90,9 @@ import java.util.Locale
 import com.arflix.tv.core.plugin.PluginManager
 import com.arflix.tv.data.repository.toStreamSource
 import com.arflix.tv.domain.model.LocalScraperResult
+import com.arflix.tv.data.edition.EditionChoice
+import com.arflix.tv.data.edition.EditionChoiceStore
+import com.arflix.tv.data.edition.StreamEditions
 import javax.inject.Inject
 
 data class DetailsUiState(
@@ -185,7 +189,12 @@ data class DetailsUiState(
     val collectionId: Int? = null,
     val collectionName: String? = null,
     val collectionItems: List<MediaItem> = emptyList(),
-    val collectionPosterPath: String? = null
+    val collectionPosterPath: String? = null,
+    // Cut choices (films): the profile's switch, the versions the details page's own stream
+    // prefetch found (empty unless there are two or more) and the chosen one.
+    val showCutChoices: Boolean = false,
+    val editions: StreamEditions = StreamEditions.EMPTY,
+    val selectedEditionIndex: Int = -1
 )
 
 data class StreamingServiceUi(
@@ -601,6 +610,11 @@ class DetailsViewModel @Inject constructor(
         prefetchJob = null
         seasonLoadRequestedSeason = -1
         lastStreamListPrewarmKey = ""
+        _uiState.value = _uiState.value.copy(editions = StreamEditions.EMPTY, selectedEditionIndex = -1)
+        viewModelScope.launch {
+            val show = mediaType == MediaType.MOVIE && editionChoices.isEnabled()
+            if (currentMediaId == mediaId) _uiState.value = _uiState.value.copy(showCutChoices = show)
+        }
 
         viewModelScope.launch {
             try {
@@ -2183,6 +2197,7 @@ class DetailsViewModel @Inject constructor(
                                     .distinctBy(::providerScopedStreamIdentity)
                             )
                         )
+                        publishEditions(requestMediaId, progressive.streams)
                     }
                 } else if (season != null && episode != null) {
                     launch {
@@ -2224,6 +2239,46 @@ class DetailsViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    // ========== Cut choices ==========
+
+    // Built here rather than injected, so the tests' hand-built view models stay as they are.
+    private val editionChoices by lazy { EditionChoiceStore(context, profileManager) }
+
+    /**
+     * The versions among a film's sources, from each answer of the page's own prefetch (so the
+     * chips are there before Play is pressed). Shown only with two or more. The chosen one is
+     * the one remembered for this film, else the version ARVIO's autoplay ranking would play.
+     */
+    private suspend fun publishEditions(mediaId: Int, streams: List<StreamSource>) {
+        val state = _uiState.value
+        if (!state.showCutChoices || currentMediaId != mediaId || currentMediaType != MediaType.MOVIE) return
+        val editions = withContext(Dispatchers.Default) {
+            StreamEditions.of(streams, state.item?.runtime?.takeIf { it > 0 })
+        }
+        if (!editions.hasChoice) {
+            if (state.editions.hasChoice) _uiState.value = _uiState.value.copy(editions = StreamEditions.EMPTY, selectedEditionIndex = -1)
+            return
+        }
+        val remembered = editions.find(editionChoices.memory(mediaId)?.picked)
+        // ARVIO's own ranking (best quality, then biggest), as autoplay applies it; the player
+        // also weighs host health, which only breaks ties between equal files.
+        val autoplayChoice = bestAutoPlayStream(streams.filter(::isAutoPlayableStream), minQualityThreshold(state.autoPlayMinQuality))
+            ?.let(editions::versionOf)
+        val selected = editions.versions.indexOf(remembered ?: autoplayChoice).coerceAtLeast(0)
+        if (currentMediaId == mediaId) {
+            _uiState.value = _uiState.value.copy(editions = editions, selectedEditionIndex = selected)
+        }
+    }
+
+    /** A version chosen on the details page: Play (and Continue) plays it from now on. */
+    fun selectEdition(index: Int) {
+        val state = _uiState.value
+        val version = state.editions.versions.getOrNull(index) ?: return
+        _uiState.value = state.copy(selectedEditionIndex = index)
+        val mediaId = currentMediaId
+        viewModelScope.launch { editionChoices.pick(mediaId, EditionChoice.of(version)) }
     }
 
     fun prewarmStream(stream: StreamSource) {

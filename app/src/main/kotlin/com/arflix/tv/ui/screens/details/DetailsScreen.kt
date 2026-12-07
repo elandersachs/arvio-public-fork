@@ -217,6 +217,8 @@ import com.arflix.tv.ui.focus.moveDownSection
 import com.arflix.tv.ui.focus.moveUpSection
 import com.arflix.tv.ui.focus.rememberArvioDpadRepeatGate
 import com.arflix.tv.ui.skin.ArvioFocusableSurface
+import com.arflix.tv.data.edition.StreamEditions
+import com.arflix.tv.ui.components.EditionChipRow
 import com.arflix.tv.ui.skin.ArvioSkin
 import com.arflix.tv.ui.skin.rememberArvioCardShape
 import com.arflix.tv.ui.skin.resolveAccentColor
@@ -339,6 +341,9 @@ fun DetailsScreen(
     // Stream Selector state
     var showStreamSelector by remember { mutableStateOf(false) }
     var showTrailerPlayer by remember { mutableStateOf(false) }
+    // Cut choices: whether the chip row under the buttons has focus, and which chip.
+    var editionRowFocused by remember(mediaType, mediaId) { mutableStateOf(false) }
+    var editionFocusIndex by remember(mediaType, mediaId) { mutableIntStateOf(0) }
     // Tell the app shell the trailer covers the screen, so the bottom bar stops
     // reserving its height. Reset on leaving, or the bar would stay hidden.
     DisposableEffect(showTrailerPlayer) {
@@ -777,6 +782,40 @@ fun DetailsScreen(
                         }
                     } else actualKey
 
+                    // Cut choices: the chip row is a second row of the buttons section. Down from
+                    // the buttons enters it, Up goes back; Down from it goes on to the next section.
+                    val editionCount = if (uiState.showCutChoices && !isMobile && uiState.editions.hasChoice) uiState.editions.versions.size else 0
+                    if (!isSidebarFocused && focusedSection == FocusSection.BUTTONS && editionCount > 0) {
+                        if (editionRowFocused) {
+                            when (logicalKey) {
+                                Key.DirectionUp -> {
+                                    editionRowFocused = false
+                                    return@onPreviewKeyEvent true
+                                }
+                                Key.DirectionLeft -> {
+                                    editionFocusIndex = (editionFocusIndex - 1).coerceAtLeast(0)
+                                    return@onPreviewKeyEvent true
+                                }
+                                Key.DirectionRight -> {
+                                    editionFocusIndex = (editionFocusIndex + 1).coerceAtMost(editionCount - 1)
+                                    return@onPreviewKeyEvent true
+                                }
+                                Key.Enter, Key.DirectionCenter -> {
+                                    viewModel.selectEdition(editionFocusIndex)
+                                    return@onPreviewKeyEvent true
+                                }
+                                Key.DirectionDown -> editionRowFocused = false
+                                else -> Unit
+                            }
+                        } else if (logicalKey == Key.DirectionDown) {
+                            editionRowFocused = true
+                            editionFocusIndex = uiState.selectedEditionIndex.coerceIn(0, editionCount - 1)
+                            return@onPreviewKeyEvent true
+                        }
+                    } else if (editionRowFocused) {
+                        editionRowFocused = false
+                    }
+
                     when (logicalKey) {
                         Key.Back, Key.Escape -> {
                             onBack()
@@ -1042,7 +1081,8 @@ fun DetailsScreen(
                         listButtonIndex = listButtonIndex,
                         collectionIndex = collectionIndex,
                         focusedSection = focusedSection,
-                        buttonIndex = buttonIndex,
+                        // While a cut chip has focus, no action button shows it.
+                        buttonIndex = if (editionRowFocused) -1 else buttonIndex,
                         episodeIndex = episodeIndex,
                         ratingsIndex = ratingsIndex,
                         seasonIndex = seasonIndex,
@@ -1075,7 +1115,12 @@ fun DetailsScreen(
                         onEpisodeItemLongClick = onEpisodeItemLongClickRemembered,
                         onCastClick = onCastClickRemembered,
                         onSimilarClick = onSimilarClickRemembered,
-                        onCollectionClick = onCollectionClickRemembered
+                        onCollectionClick = onCollectionClickRemembered,
+                        showCutChoices = uiState.showCutChoices && !isMobile,
+                        editions = uiState.editions,
+                        selectedEditionIndex = uiState.selectedEditionIndex,
+                        editionFocusIndex = if (editionRowFocused) editionFocusIndex else -1,
+                        onEditionClick = { viewModel.selectEdition(it) }
                     )
                 }
             }
@@ -1146,6 +1191,12 @@ fun DetailsScreen(
             if (youTubeRowLabel == null) withTelegram
             else withTelegram + YOUTUBE_SEARCH_ROW.copy(source = youTubeRowLabel)
         }
+        // The opened source list's own versions (the chips' come from the prefetch).
+        val detailsSourceEditions = remember(uiState.streams, uiState.showCutChoices, uiState.item?.runtime) {
+            if (uiState.showCutChoices && mediaType == MediaType.MOVIE) {
+                StreamEditions.of(uiState.streams, uiState.item?.runtime?.takeIf { it > 0 })
+            } else StreamEditions.EMPTY
+        }
         StreamSelector(
             isVisible = showStreamSelector,
             streams = selectorStreams,
@@ -1161,6 +1212,7 @@ fun DetailsScreen(
             loadingPluginNames = uiState.loadingPluginNames,
             preferredAudioLanguage = uiState.preferredAudioLanguage,
             mediaTitle = uiState.item?.title.orEmpty(),
+            editions = detailsSourceEditions,
             onFocusedStream = { stream ->
                 if (!isTelegramSearchRow(stream) && !isYouTubeSearchRow(stream) && !isAddonNoticeRow(stream)) {
                     viewModel.prewarmStreamsAround(stream, uiState.streams)
@@ -1373,7 +1425,13 @@ internal fun DetailsContent(
     onCastClick: (Int) -> Unit = {},
     spoilerBlurEnabled: Boolean = false,
     onSimilarClick: (Int) -> Unit = {},
-    onCollectionClick: (Int) -> Unit = {}
+    onCollectionClick: (Int) -> Unit = {},
+    // Cut choices (TV, films): the versions, the chosen one, the focused chip (-1: none).
+    showCutChoices: Boolean = false,
+    editions: StreamEditions = StreamEditions.EMPTY,
+    selectedEditionIndex: Int = -1,
+    editionFocusIndex: Int = -1,
+    onEditionClick: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val metadataLogoImageLoader = context.imageLoader
@@ -2449,6 +2507,32 @@ internal fun DetailsContent(
                                 text = stringResource(R.string.list_add_to),
                                 isFocused = focusSectionForUi == FocusSection.BUTTONS && buttonIndex == listButtonIndex,
                                 isIconOnly = true
+                            )
+                        }
+                    }
+                }
+
+                // Cut choices: a slot of its own under the buttons, reserved from the start so
+                // nothing moves when the chips fade in after the prefetch; empty with one version.
+                if (showCutChoices) {
+                    val editionAlpha by animateFloatAsState(
+                        targetValue = if (editions.hasChoice) 1f else 0f,
+                        animationSpec = tween(220),
+                        label = "edition_chips_alpha"
+                    )
+                    Spacer(modifier = Modifier.height(if (compactEpisodeHero) 8.dp else 12.dp))
+                    Box(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .graphicsLayer { alpha = editionAlpha },
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (editions.hasChoice) {
+                            EditionChipRow(
+                                versions = editions.versions,
+                                selectedIndex = selectedEditionIndex,
+                                focusedIndex = if (focusSectionForUi == FocusSection.BUTTONS) editionFocusIndex else -1,
+                                onClick = onEditionClick
                             )
                         }
                     }
