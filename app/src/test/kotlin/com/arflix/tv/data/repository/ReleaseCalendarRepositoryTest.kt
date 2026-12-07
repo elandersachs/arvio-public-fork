@@ -89,7 +89,9 @@ class ReleaseCalendarRepositoryTest {
     }
 
     @Test fun `verified schedules avoid repeating season walks for new months and expire normally`() = runTest {
-        var now = System.currentTimeMillis()
+        // The fixture's own month, not the real clock: from December 2026 on, real time is past
+        // every air date below and the schedule no longer counts as active.
+        var now = java.time.Instant.parse("2026-10-15T12:00:00Z").toEpochMilli()
         repository.clock = { now }
         val show = MediaItem(5, "Anime", mediaType = MediaType.TV)
         val lists = CalendarWatchlists("fixture-profile", mapOf(ReleaseCalendarSource.ARVIO to listOf(show)))
