@@ -697,7 +697,22 @@ class StreamRepository @Inject constructor(
     }
 
     private fun getDefaultAddonList(): List<Addon> {
-        return defaultAddons.map { config ->
+        // Sachs build: the add-ons the build was configured with (SachsDefaults), on a fresh
+        // install only; any stored or cloud-restored list replaces this one.
+        val configured = com.arflix.tv.sachs.SachsDefaults.addonUrls.map { url ->
+            Addon(
+                id = com.arflix.tv.sachs.SachsDefaults.addonId(url),
+                name = com.arflix.tv.sachs.SachsDefaults.addonName(url),
+                version = "1.0.0",
+                description = "",
+                isInstalled = true,
+                isEnabled = true,
+                type = AddonType.CUSTOM,
+                url = url,
+                transportUrl = getTransportUrl(url)
+            )
+        }
+        return defaultAddons.filter { it.id != "opensubtitles" || com.arflix.tv.sachs.SachsDefaults.keepOpenSubtitles }.map { config ->
             Addon(
                 id = config.id,
                 name = config.name,
@@ -712,7 +727,7 @@ class StreamRepository @Inject constructor(
                 url = config.baseUrl,
                 transportUrl = getTransportUrl(config.baseUrl)
             )
-        }
+        } + configured
     }
 
     private fun canonicalOpenSubtitles(addon: Addon? = null): Addon {
@@ -751,7 +766,8 @@ class StreamRepository @Inject constructor(
                 merged[addon.id] = addon
             }
         }
-        if (!merged.containsKey("opensubtitles")) {
+        // Sachs build: OpenSubtitles is kept built in unless the build says otherwise.
+        if (!merged.containsKey("opensubtitles") && com.arflix.tv.sachs.SachsDefaults.keepOpenSubtitles) {
             merged["opensubtitles"] = canonicalOpenSubtitles()
         }
         return merged.values.toList()

@@ -10,6 +10,13 @@ name: Sachs build
 #     our key (apksigner) before it goes on a box.
 #   TMDB_API_KEY                                                 TMDB metadata (required for a working app)
 #   TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, MDBLIST_CLIENT_ID       optional: without them those integrations are off
+#   SACHS_DEFAULT_ADDON_URLS                                     add-on links a fresh install starts with (SachsDefaults)
+#   SACHS_KEEP_OPENSUBTITLES                                     "false" drops the built-in OpenSubtitles v3 (default: kept)
+#
+# This repository is public, and so are its run artifacts. An APK with any of these secrets in it
+# (the TMDB key, the AIOStreams link with its encrypted password) is therefore uploaded only
+# encrypted, to the age key below; its private half is kept with our signing key (Server 4,
+# /persist/work/arvio-signing, for sops). Decrypt: age -d -i artifact-age.key -o arvio.apk arvio.apk.age
 on:
   push:
     branches: [sachs]
@@ -83,6 +90,9 @@ jobs:
       # validateReleaseCloudSecrets demands upstream's own Telegram and Trakt credentials, which
       # only the official build has; without them those features are simply off.
       - name: Build release APK
+        env:
+          SACHS_DEFAULT_ADDON_URLS: ${{ secrets.SACHS_DEFAULT_ADDON_URLS }}
+          SACHS_KEEP_OPENSUBTITLES: ${{ secrets.SACHS_KEEP_OPENSUBTITLES }}
         run: ./gradlew assembleSideloadRelease -x validateReleaseCloudSecrets --no-daemon
 
       - name: Check the signature
@@ -94,10 +104,28 @@ jobs:
           if [ "$SIGNED_WITH" = sachs ] && grep -q "CN=Android Debug" signature.txt; then echo "::error::signed with the debug key"; exit 1; fi
           sha256sum "$apk"
 
+      - name: Encrypt the APK when it carries secrets
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SACHS_DEFAULT_ADDON_URLS: ${{ secrets.SACHS_DEFAULT_ADDON_URLS }}
+          ARTIFACT_AGE_RECIPIENT: age125wq8pax38fw4reylu89dcz2d3sr5wjr4txg22mw0len5t67camsf98f69
+        run: |
+          mkdir -p out
+          apk=$(find app/build/outputs/apk/sideload/release -name '*.apk' | head -1)
+          name="arvio-$(basename "$apk" .apk)"
+          if [ -n "$TMDB_API_KEY$SACHS_DEFAULT_ADDON_URLS" ]; then
+            sudo apt-get install -y -qq age >/dev/null
+            age -r "$ARTIFACT_AGE_RECIPIENT" -o "out/$name.apk.age" "$apk"
+            sha256sum "$apk" | sed "s|$apk|$name.apk|" > "out/$name.apk.sha256"
+          else
+            cp "$apk" "out/$name.apk"
+          fi
+          ls -l out
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: arvio-sachs-${{ github.run_number }}${{ env.SIGNED_WITH == 'debug' && '-needs-resign' || '' }}
-          path: app/build/outputs/apk/sideload/release/*.apk
+          path: out/*
           if-no-files-found: error
           retention-days: 30

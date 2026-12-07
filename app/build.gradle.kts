@@ -87,6 +87,13 @@ android {
         buildConfigField("String", "TELEGRAM_API_HASH", "\"${escapeBuildConfigString(localSecretValue("TELEGRAM_API_HASH"))}\"")
         // Public endpoint override for isolated preview testing; never a provider API key.
         buildConfigField("String", "SPORTS_METADATA_URL", "\"${escapeBuildConfigString(localSecretValue("SPORTS_METADATA_URL"))}\"")
+        // Sachs build defaults (app/src/main/kotlin/com/arflix/tv/sachs/SachsDefaults.kt): add-on
+        // links installed on a fresh install, from the build's secrets, never the repository;
+        // empty (upstream's behaviour) when unset. And whether OpenSubtitles v3 stays built in.
+        // Passed as environment variables (CI secrets), not secrets.properties: the secrets plugin
+        // would make a second BuildConfig field of every key in that file.
+        buildConfigField("String", "SACHS_DEFAULT_ADDON_URLS", "\"${escapeBuildConfigString(localSecretValue("SACHS_DEFAULT_ADDON_URLS").replace(Regex("[\\r\\n]+"), ","))}\"")
+        buildConfigField("Boolean", "SACHS_KEEP_OPENSUBTITLES", (localSecretValue("SACHS_KEEP_OPENSUBTITLES").ifBlank { "true" } != "false").toString())
         // Emergency Supabase cost guard. Keep high-volume public metadata and
         // idle realtime polling off Supabase unless explicitly re-enabled.
         buildConfigField("Boolean", "ENABLE_TMDB_EDGE_PROXY", "false")
