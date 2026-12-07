@@ -101,4 +101,37 @@ class SubtitleSelectionPolicyTest {
         assertEquals(english, SubtitleSelectionPolicy.resolveSelected(english, emptyList()))
         assertNull(SubtitleSelectionPolicy.resolveSelected(null, listOf(english)))
     }
+
+    // ashe-onn, 2026-12-06: Fellowship Extended 4K carried exactly these English tracks, the
+    // subtitle addon had no English, and ARVIO showed "Commentary #1" instead of the dialogue.
+    private val fellowshipTracks = listOf(
+        "English (SDH)", "English (Commentary #1)", "English (Commentary #2)", "English (Commentary #3)", "English (Commentary #4)"
+    ).mapIndexed { index, label -> english.copy(id = "track$index", label = label) }
+
+    @Test fun automaticPickNeverChoosesCommentary() {
+        val order = SubtitleSelectionPolicy.automaticOrder(fellowshipTracks)
+        assertEquals(listOf("English (SDH)"), order.map { it.label })
+        // Even listed first, a commentary track is not picked.
+        assertEquals("English (SDH)", SubtitleSelectionPolicy.automaticOrder(fellowshipTracks.reversed()).first().label)
+        fellowshipTracks.drop(1).forEach { assertTrue(SubtitleSelectionPolicy.isCommentary(it)) }
+        assertNull(SubtitleSelectionPolicy.automaticRank(fellowshipTracks[1]))
+    }
+
+    @Test fun aiSourceSkipsCommentaryToo() {
+        assertEquals("English (SDH)", source(fellowshipTracks.reversed())?.label)
+    }
+
+    @Test fun plainBeatsSdhBeatsForcedAndSigns() {
+        val plain = english.copy(id = "p", label = "English")
+        val sdh = english.copy(id = "s", label = "English (SDH)")
+        val cc = english.copy(id = "c", label = "English CC")
+        val signs = english.copy(id = "g", label = "English (Signs & Songs)")
+        val forced = english.copy(id = "f", label = "English", isForced = true)
+        val order = SubtitleSelectionPolicy.automaticOrder(listOf(forced, signs, cc, sdh, plain))
+        assertEquals(plain, order[0])
+        assertEquals(setOf(sdh, cc), order.subList(1, 3).toSet())
+        assertEquals(setOf(signs, forced), order.subList(3, 5).toSet())
+        // Forced or signs only: they are all there is, so they may still be picked.
+        assertEquals(signs, SubtitleSelectionPolicy.automaticOrder(listOf(signs)).single())
+    }
 }

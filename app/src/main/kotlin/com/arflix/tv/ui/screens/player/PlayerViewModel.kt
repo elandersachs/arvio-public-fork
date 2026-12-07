@@ -2555,11 +2555,12 @@ class PlayerViewModel @Inject constructor(
         // This shortcut deliberately skips forced tracks, which are exactly the ones forced mode is
         // after — selectForcedSubtitle does the picking instead.
         if (!forcedActive && !userPickedSubtitle && normalizedPref.isNotBlank() && !isSubtitleDisabledPreference(preference)) {
-            val embeddedPref = subtitles.firstOrNull {
+            // Plain dialogue before SDH; never a commentary track (SubtitleSelectionPolicy).
+            val embeddedPref = SubtitleSelectionPolicy.automaticOrder(subtitles.filter {
                 it.isEmbedded && !it.isBitmap && !it.isForced &&
                     !it.label.contains("forced", ignoreCase = true) &&
                     (normalizeLanguage(it.lang) == normalizedPref || normalizeLanguage(it.label) == normalizedPref)
-            }
+            }).firstOrNull()
             if (embeddedPref != null && _uiState.value.selectedSubtitle?.id != embeddedPref.id) {
                 clearDeferredBilingualPolicyRetry()
                 cancelFindBestMatch("preferred-language embedded track appeared")
@@ -2634,16 +2635,12 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
                 else -> emptyList()
-            }
+            }.filter { SubtitleSelectionPolicy.automaticRank(it) != null } // never a commentary track
             if (candidates.isEmpty()) return null
             val sorted = candidates.sortedWith(
                 compareByDescending<Subtitle> { if (it.isEmbedded) 1 else 0 }
                     // Prefer plain subs over SDH (accessibility) over forced-only tracks
-                    .thenBy { when {
-                        it.isForced -> 2
-                        it.label.contains("SDH", ignoreCase = true) || it.label.contains("CC", ignoreCase = true) -> 1
-                        else -> 0
-                    }}
+                    .thenBy { SubtitleSelectionPolicy.automaticRank(it) ?: Int.MAX_VALUE }
                     .thenByDescending { matchScore(it) }
                     .thenBy { it.groupIndex ?: Int.MAX_VALUE }
                     .thenBy { it.trackIndex ?: Int.MAX_VALUE }
@@ -5010,9 +5007,11 @@ class PlayerViewModel @Inject constructor(
 
             // Prefer any embedded (muxed) track as the sync reference (English first, else any).
             // SDH/CC is fine for *timing*; only forced/bitmap are unsuitable.
+            // A commentary track's lines are not the film's dialogue, so not a reference either.
             val embeddedRefs = subs.filter {
                 it.isEmbedded && !it.isBitmap && !it.isForced &&
-                    !it.label.contains("forced", ignoreCase = true)
+                    !it.label.contains("forced", ignoreCase = true) &&
+                    !SubtitleSelectionPolicy.isCommentary(it)
             }
             val builtInReference = embeddedRefs.firstOrNull { normalizeLanguage(it.lang) == "en" }
                 ?: embeddedRefs.firstOrNull()
